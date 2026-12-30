@@ -1,0 +1,12 @@
+.git
+.env*
+deploy.env
+deploy.sh
+docker-compose*.yml
+bin/
+data/
+*.zip
+*.out
+.idea/
+.vscode/
+

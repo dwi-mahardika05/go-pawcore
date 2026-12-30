@@ -1,0 +1,12 @@
+{
+  "generator": "go-create-service",
+  "concept": "single",
+  "name": "go-pawcore",
+  "layout": "custom",
+  "framework": "chi",
+  "transports": [
+    "rest"
+  ],
+  "database": "postgres",
+  "redis": true
+}
