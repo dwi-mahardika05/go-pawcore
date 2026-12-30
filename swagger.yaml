@@ -1,0 +1,975 @@
+openapi: 3.0.3
+info:
+  title: go-pawcore
+  version: 0.3.0
+  description: |
+    Authentication and access control, site settings and menus, contact form and static pages. Successful responses return the object itself; every
+    failed response is `{"code": "...", "message": "..."}` (see Error).
+    Send the access token as `Authorization: Bearer <token>`.
+servers:
+  - url: /
+tags:
+  - name: health
+  - name: auth
+  - name: me
+  - name: users
+  - name: roles
+  - name: site
+  - name: pages
+  - name: plugins
+  - name: files
+  - name: locales
+paths:
+  /hc:
+    get:
+      tags: [health]
+      summary: Liveness (also /livez)
+      responses:
+        "200": { description: The process is up }
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness; fails during shutdown and when a dependency is down
+      responses:
+        "200": { description: Ready }
+        "503": { description: Not ready }
+
+  /api/v1/auth/register:
+    post:
+      tags: [auth]
+      summary: Create a password account with the default "user" role
+      requestBody: { $ref: "#/components/requestBodies/Register" }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/User" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Sign in with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/auth/refresh:
+    post:
+      tags: [auth]
+      summary: Rotate the refresh token. A refresh token that was already used ends every session of that user.
+      requestBody: { $ref: "#/components/requestBodies/RefreshToken" }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Revoke a refresh token (unknown tokens are ignored)
+      requestBody: { $ref: "#/components/requestBodies/RefreshToken" }
+      responses:
+        "204": { description: Signed out }
+  /api/v1/auth/oauth/{provider}:
+    get:
+      tags: [auth]
+      summary: Start an OAuth sign-in. Returns the consent URL and sets the signed state as an HttpOnly cookie.
+      parameters: [{ $ref: "#/components/parameters/Provider" }]
+      responses:
+        "200":
+          description: Send the browser to auth_url
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  auth_url: { type: string }
+                  state: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/auth/oauth/{provider}/callback:
+    get:
+      tags: [auth]
+      summary: Redirect target of the provider. The state cookie must match the state parameter.
+      parameters:
+        - { $ref: "#/components/parameters/Provider" }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { description: The provider is unavailable right now }
+
+  /api/v1/me:
+    get:
+      tags: [me]
+      summary: Who am I and what may I do (works while the password still has to be changed)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The authenticated caller
+          content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/me/password:
+    put:
+      tags: [me]
+      summary: Change the password. Ends all sessions and returns a fresh token pair.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_password]
+              properties:
+                current_password: { type: string, description: May be empty for accounts without a password }
+                new_password: { type: string, minLength: 8, maxLength: 72 }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/users:
+    get:
+      tags: [users]
+      summary: List users (user:list)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: A page of users
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Paging" }
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/User" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/users/{id}:
+    parameters: [{ $ref: "#/components/parameters/UserID" }]
+    get:
+      tags: [users]
+      summary: Get a user (yourself, or user:read)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The user
+          content: { application/json: { schema: { $ref: "#/components/schemas/User" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [users]
+      summary: Soft-delete a user and end their sessions (user:delete)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/users/{id}/roles:
+    parameters: [{ $ref: "#/components/parameters/UserID" }]
+    post:
+      tags: [roles]
+      summary: Assign a role to a user (role:assign)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string }
+      responses:
+        "204": { description: Assigned }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/users/{id}/roles/{role}:
+    delete:
+      tags: [roles]
+      summary: Revoke a role from a user (role:assign)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/UserID" }
+        - { name: role, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/roles:
+    get:
+      tags: [roles]
+      summary: List roles with their permissions (role:read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: A page of roles
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Paging" }
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/Role" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [roles]
+      summary: Create a role (role:manage). Every permission must exist.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+                description: { type: string }
+                permissions: { type: array, items: { type: string } }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/Role" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/v1/permissions:
+    get:
+      tags: [roles]
+      summary: List the permissions a role can be built from (role:read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: A page of permissions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Paging" }
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/Permission" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/public/settings:
+    get:
+      tags: [site]
+      summary: Public site settings (no sign-in)
+      responses:
+        "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/SettingList" } } } }
+  /api/v1/public/menus:
+    get:
+      tags: [site]
+      summary: Header and footer menus, active items only (no sign-in)
+      responses:
+        "200": { description: Menus, content: { application/json: { schema: { $ref: "#/components/schemas/MenuList" } } } }
+  /api/v1/public/contact:
+    post:
+      tags: [site]
+      summary: Send a contact message (no sign-in, limited per IP address per hour)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, message]
+              properties:
+                name: { type: string, maxLength: 120 }
+                email: { type: string }
+                subject: { type: string, maxLength: 200 }
+                message: { type: string, minLength: 5, maxLength: 5000 }
+      responses:
+        "204": { description: Received }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { description: rate_limited }
+  /api/v1/settings:
+    get:
+      tags: [site]
+      summary: Every setting (setting:manage)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/SettingList" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      tags: [site]
+      summary: Change setting values (setting:manage). Values are checked against the input type of each key.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [values]
+              properties:
+                values: { type: object, additionalProperties: { type: string }, example: { site_name: Toko Kopi } }
+      responses:
+        "200": { description: Every setting after the change, content: { application/json: { schema: { $ref: "#/components/schemas/SettingList" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/menus:
+    get:
+      tags: [site]
+      summary: Header and footer menus with inactive items (setting:manage)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Menus, content: { application/json: { schema: { $ref: "#/components/schemas/MenuList" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/menus/{location}:
+    put:
+      tags: [site]
+      summary: Replace the whole menu of a location (setting:manage). Two levels deep, 30 items per level.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: location, in: path, required: true, schema: { type: string, enum: [header, footer] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: { type: array, items: { $ref: "#/components/schemas/MenuItemInput" } }
+      responses:
+        "200": { description: The menu, content: { application/json: { schema: { $ref: "#/components/schemas/Menu" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/messages:
+    get:
+      tags: [site]
+      summary: Contact messages, newest first (message:manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [read, unread] } }
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: A page of messages; unread counts every unread message, whatever the filter
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Paging" }
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/Message" } }
+                      unread: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/messages/{id}:
+    parameters: [{ $ref: "#/components/parameters/UserID" }]
+    patch:
+      tags: [site]
+      summary: Mark a message read or unread (message:manage)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [read], properties: { read: { type: boolean } } } } }
+      responses:
+        "200": { description: The message, content: { application/json: { schema: { $ref: "#/components/schemas/Message" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [site]
+      summary: Delete a message (message:manage, soft delete)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/public/pages:
+    get:
+      tags: [pages]
+      summary: Published pages without content (no sign-in)
+      parameters:
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: A page of published pages
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Paging" }
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/PublicPage" } }
+  /api/v1/public/pages/{slug}:
+    get:
+      tags: [pages]
+      summary: A published page with its rendered HTML (no sign-in)
+      parameters: [{ name: slug, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: The page, content: { application/json: { schema: { $ref: "#/components/schemas/PublicPage" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/pages:
+    get:
+      tags: [pages]
+      summary: List pages without content (page:manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [draft, published] } }
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: A page of pages
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Paging" }
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/Page" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [pages]
+      summary: Create a page (page:manage). Without a slug it is made from the title.
+      security: [{ bearerAuth: [] }]
+      requestBody: { $ref: "#/components/requestBodies/Page" }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Page" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: slug_taken }
+  /api/v1/pages/{id}:
+    parameters: [{ $ref: "#/components/parameters/UserID" }]
+    get:
+      tags: [pages]
+      summary: A page with its content, drafts included (page:manage)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: The page, content: { application/json: { schema: { $ref: "#/components/schemas/Page" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [pages]
+      summary: Replace a page (page:manage). An empty slug keeps the current one.
+      security: [{ bearerAuth: [] }]
+      requestBody: { $ref: "#/components/requestBodies/Page" }
+      responses:
+        "200": { description: The page, content: { application/json: { schema: { $ref: "#/components/schemas/Page" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: slug_taken }
+    delete:
+      tags: [pages]
+      summary: Delete a page (page:manage, soft delete)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/plugin-manager:
+    get:
+      tags: [plugins]
+      summary: Installed plugins (plugin:manage)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: OK }
+  /api/v1/plugin-manager/install:
+    post:
+      tags: [plugins]
+      summary: Install or upgrade from a zip
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { type: object, properties: { file: { type: string, format: binary }, sha256: { type: string } } }
+      responses:
+        "200": { description: OK }
+  /api/v1/plugin-manager/active:
+    get:
+      tags: [plugins]
+      summary: Running plugins and menus for the caller
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: OK }
+  /api/v1/plugin-manager/{name}/enable:
+    post:
+      tags: [plugins]
+      summary: Enable a plugin
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/plugin-manager/{name}/disable:
+    post:
+      tags: [plugins]
+      summary: Disable a plugin
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/plugin-manager/{name}:
+    delete:
+      tags: [plugins]
+      summary: Uninstall; data is kept
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/plugin-manager/{name}/public:
+    post:
+      tags: [plugins]
+      summary: Turn public routes on or off
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { enabled: { type: boolean } } }
+      responses:
+        "200": { description: OK }
+  /api/v1/plugins/{name}:
+    get:
+      tags: [plugins]
+      summary: Forwarded to the plugin (any method)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/plugins/{name}/{path}:
+    get:
+      tags: [plugins]
+      summary: Forwarded to the plugin (any method)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }, { name: path, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/plugin-assets/{name}/{version}/{file}:
+    get:
+      tags: [plugins]
+      summary: Built UI file of a plugin
+      security: []
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }, { name: version, in: path, required: true, schema: { type: string } }, { name: file, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/public/plugins/{name}/{path}:
+    get:
+      tags: [plugins]
+      summary: Anonymous plugin route
+      security: []
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }, { name: path, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+    post:
+      tags: [plugins]
+      summary: Anonymous plugin form, rate limited
+      security: []
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }, { name: path, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/media:
+    get:
+      tags: [files]
+      summary: Public image library
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: OK }
+    post:
+      tags: [files]
+      summary: Upload a public image
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { type: object, properties: { file: { type: string, format: binary } } }
+      responses:
+        "200": { description: OK }
+  /api/v1/files/upload:
+    post:
+      tags: [files]
+      summary: Upload a file
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { type: object, properties: { file: { type: string, format: binary }, bucket: { type: string }, prefix: { type: string } } }
+      responses:
+        "200": { description: OK }
+  /api/v1/files/folders:
+    post:
+      tags: [files]
+      summary: Create a folder
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { bucket: { type: string }, prefix: { type: string } } }
+      responses:
+        "200": { description: OK }
+  /api/v1/files/buckets:
+    get:
+      tags: [files]
+      summary: List buckets
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: OK }
+  /api/v1/files/buckets/{bucket}/files:
+    get:
+      tags: [files]
+      summary: Browse
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: bucket, in: path, required: true, schema: { type: string } }, { name: prefix, in: query, schema: { type: string } }, { name: q, in: query, schema: { type: string } }, { name: sort, in: query, schema: { type: string } }, { name: order, in: query, schema: { type: string } }, { name: page, in: query, schema: { type: string } }, { name: page_size, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/files/buckets/{bucket}/download-url:
+    get:
+      tags: [files]
+      summary: Signed download link
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: bucket, in: path, required: true, schema: { type: string } }, { name: key, in: query, schema: { type: string } }, { name: name, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/files/buckets/{bucket}/object:
+    delete:
+      tags: [files]
+      summary: Delete an object
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: bucket, in: path, required: true, schema: { type: string } }, { name: key, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/public/i18n:
+    get:
+      tags: [locales]
+      summary: Public language list
+      security: []
+      responses:
+        "200": { description: OK }
+  /api/v1/public/i18n/{scope}/{code}:
+    get:
+      tags: [locales]
+      summary: Public translations
+      security: []
+      parameters: [{ name: scope, in: path, required: true, schema: { type: string } }, { name: code, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/public/geo:
+    get:
+      tags: [locales]
+      summary: Country of the visitor
+      security: []
+      responses:
+        "200": { description: OK }
+  /api/v1/locales:
+    get:
+      tags: [locales]
+      summary: List languages
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: OK }
+    post:
+      tags: [locales]
+      summary: Add a language
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: OK }
+  /api/v1/locales/{code}:
+    patch:
+      tags: [locales]
+      summary: Update a language
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: code, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+    delete:
+      tags: [locales]
+      summary: Delete a language
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: code, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/translations/{scope}/{code}:
+    get:
+      tags: [locales]
+      summary: Read translations
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: scope, in: path, required: true, schema: { type: string } }, { name: code, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+    put:
+      tags: [locales]
+      summary: Save translations
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: scope, in: path, required: true, schema: { type: string } }, { name: code, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /api/v1/translations/{scope}/{code}/auto:
+    post:
+      tags: [locales]
+      summary: Machine translate
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: scope, in: path, required: true, schema: { type: string } }, { name: code, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { values: { type: object }, only_missing: { type: boolean } } }
+      responses:
+        "200": { description: OK }
+  /api/v1/translator:
+    get:
+      tags: [locales]
+      summary: Translator settings
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: OK }
+    put:
+      tags: [locales]
+      summary: Save translator settings
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: OK }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    Provider: { name: provider, in: path, required: true, schema: { type: string, enum: [google, github] } }
+    UserID: { name: id, in: path, required: true, schema: { type: string } }
+    Page: { name: page, in: query, description: "1-based page number", schema: { type: integer, default: 1, minimum: 1 } }
+    Limit: { name: limit, in: query, description: "Rows per page", schema: { type: integer, default: 20, minimum: 1, maximum: 100 } }
+  requestBodies:
+    Page:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [title]
+            properties:
+              title: { type: string, maxLength: 255 }
+              slug: { type: string, description: "Lowercase letters, digits and '-'" }
+              status: { type: string, enum: [draft, published], default: draft }
+              content_json: { type: object, description: "A Tiptap document: {\"type\":\"doc\",\"content\":[...]}" }
+              seo: { $ref: "#/components/schemas/Seo" }
+    Register:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name, email, password]
+            properties:
+              name: { type: string }
+              email: { type: string }
+              password: { type: string, minLength: 8, maxLength: 72 }
+    RefreshToken:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [refresh_token]
+            properties:
+              refresh_token: { type: string }
+  responses:
+    Tokens:
+      description: A token pair (Cache-Control no-store)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } }
+    BadRequest:
+      description: "invalid_input, invalid_json or request_too_large"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthorized:
+      description: "unauthenticated or invalid_credentials"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: "forbidden, or password_change_required while the initial password is still in use"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: not_found
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Conflict:
+      description: "email_taken, role_exists or identity_exists"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Error:
+      type: object
+      properties:
+        code: { type: string, example: invalid_credentials }
+        message: { type: string }
+    Tokens:
+      type: object
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        token_type: { type: string, example: Bearer }
+        expires_in: { type: integer, description: Seconds }
+        must_change_password: { type: boolean }
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        email: { type: string }
+        email_verified: { type: boolean }
+        name: { type: string }
+        status: { type: string, enum: [active, suspended, pending] }
+        must_change_password: { type: boolean }
+        roles: { type: array, items: { type: string } }
+        last_login_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Me:
+      type: object
+      properties:
+        user_id: { type: string }
+        email: { type: string }
+        roles: { type: array, items: { type: string } }
+        permissions: { type: array, items: { type: string } }
+        must_change_password: { type: boolean }
+    Role:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        is_system: { type: boolean }
+        permissions: { type: array, items: { type: string } }
+    Permission:
+      type: object
+      properties:
+        code: { type: string, example: "user:list" }
+        resource: { type: string }
+        action: { type: string }
+        description: { type: string }
+    Paging:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer, description: Rows in the whole collection }
+        total_pages: { type: integer }
+        has_next: { type: boolean }
+        has_prev: { type: boolean }
+    Setting:
+      type: object
+      properties:
+        key: { type: string }
+        value: { type: string }
+        group: { type: string, enum: [general, seo, contact, social, landing] }
+        label: { type: string }
+        input_type: { type: string, enum: [text, textarea, image, url, email] }
+        is_public: { type: boolean }
+    SettingList:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Setting" } }
+    MenuItemInput:
+      type: object
+      required: [label, url]
+      properties:
+        label: { type: string, maxLength: 100 }
+        url: { type: string, description: "A site path (/x), http(s), mailto, tel or #anchor" }
+        open_new_tab: { type: boolean }
+        is_active: { type: boolean, default: true }
+        children: { type: array, items: { $ref: "#/components/schemas/MenuItemInput" } }
+    MenuItem:
+      type: object
+      properties:
+        id: { type: string }
+        label: { type: string }
+        url: { type: string }
+        open_new_tab: { type: boolean }
+        is_active: { type: boolean }
+        children: { type: array, items: { $ref: "#/components/schemas/MenuItem" } }
+    Menu:
+      type: object
+      properties:
+        location: { type: string, enum: [header, footer] }
+        items: { type: array, items: { $ref: "#/components/schemas/MenuItem" } }
+    MenuList:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Menu" } }
+    Message:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string }
+        subject: { type: string }
+        message: { type: string }
+        ip: { type: string }
+        is_read: { type: boolean }
+        created_at: { type: string, format: date-time }
+    Seo:
+      type: object
+      properties:
+        title: { type: string }
+        description: { type: string, maxLength: 320 }
+        keywords: { type: string }
+        canonical_url: { type: string }
+        og_image: { type: string }
+        noindex: { type: boolean }
+    Page:
+      type: object
+      properties:
+        id: { type: string }
+        title: { type: string }
+        slug: { type: string }
+        status: { type: string, enum: [draft, published] }
+        seo: { $ref: "#/components/schemas/Seo" }
+        content_json: { type: object, description: Only on a single page, not in a list }
+        content_html: { type: string, description: Only on a single page, not in a list }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    PublicPage:
+      type: object
+      properties:
+        title: { type: string }
+        slug: { type: string }
+        content_html: { type: string, description: Left out in a list }
+        seo: { $ref: "#/components/schemas/Seo" }
+        updated_at: { type: string, format: date-time }
